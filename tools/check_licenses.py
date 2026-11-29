@@ -1,6 +1,8 @@
 """Cross-checks the Python packages that are really inside the packaged app against the licence notices we ship, and refuses
 copyleft/unknown licences (the one deliberate exception is the replaceable LGPL library lameenc).
-usage: python tools/check_licenses.py companion/dist/NeonDial licenses/PYTHON_PACKAGES_LICENSES.txt"""
+usage: python tools/check_licenses.py companion/dist/NeonDial licenses/PYTHON_PACKAGES_LICENSES.txt [licenses/python_packages.json]
+(the optional JSON is the full list of every runtime package that was installed into the clean build environment)"""
+import json
 import pathlib
 import re
 import sys
@@ -11,6 +13,7 @@ notices = pathlib.Path(sys.argv[2]).read_text(errors="replace").lower()
 OK = re.compile(r"\b(mit|bsd|apache|psf|python software foundation|isc|zlib|0bsd|cc0|unlicense|mpl)\b", re.I)
 COPYLEFT = re.compile(r"\b(a?gpl|lgpl|gnu (lesser )?general public)\b", re.I)
 ALLOWED_COPYLEFT = {"lameenc"}
+OVERRIDES = {"clr-loader": "MIT"}                     # package ships its MIT licence only as a file, not in its metadata (checked above)
 
 
 def norm(name):
@@ -45,6 +48,17 @@ for meta in sorted(internal.glob("*.dist-info/METADATA")):
         problems.append(f"{name}: copyleft licence not on the allow-list ({lic[:60]})")
     elif not OK.search(lic) and not (COPYLEFT.search(lic) and n in ALLOWED_COPYLEFT):
         problems.append(f"{name}: unrecognised licence ({lic[:60]})")
+if len(sys.argv) > 3:                                      # every runtime dependency, not only those that carry metadata in the bundle
+    for pkg in json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8-sig")):
+        name, lic = pkg.get("Name", "?"), " ".join(str(pkg.get("License", "")).split())
+        n = norm(name)
+        if lic.upper() in ("", "UNKNOWN") and n in OVERRIDES:
+            lic = OVERRIDES[n]
+        seen.append(f"[env] {name} {pkg.get('Version', '?')}: {lic[:60] or 'NO LICENCE'}")
+        if COPYLEFT.search(lic) and n not in ALLOWED_COPYLEFT:
+            problems.append(f"{name}: copyleft licence not on the allow-list ({lic[:60]})")
+        elif not lic or (lic.upper() == "UNKNOWN") or (not OK.search(lic) and not COPYLEFT.search(lic)):
+            problems.append(f"{name}: licence not recognised ({lic[:60] or 'none'})")
 print("\n".join(seen))
 for forbidden in ("numpy", "setuptools", "pkg_resources"):
     if (internal / forbidden).exists():

@@ -96,6 +96,7 @@ jobs:
           python -m venv licvenv
           licvenv\Scripts\python -m pip install -r companion/requirements.txt pip-licenses
           licvenv\Scripts\pip-licenses --from=mixed --with-license-file --no-license-path --with-notice-file --format=plain-vertical --ignore-packages pip-licenses prettytable wcwidth pip setuptools --output-file licenses/PYTHON_PACKAGES_LICENSES.txt
+          licvenv\Scripts\pip-licenses --from=mixed --format=json --ignore-packages pip-licenses prettytable wcwidth pip setuptools --output-file python_packages.json
           $base = python -c "import sys;print(sys.base_prefix)"
           Copy-Item "$base\LICENSE.txt" licenses/PYTHON-LICENSE.txt
           Copy-Item launcher/RED4ext.SDK/LICENSE.md licenses/RED4ext-SDK-LICENSE.txt
@@ -106,7 +107,7 @@ jobs:
       - name: Cross-check bundled packages against the licence notices
         shell: pwsh
         run: |
-          $out = (python tools/check_licenses.py companion/dist/NeonDial licenses/PYTHON_PACKAGES_LICENSES.txt 2>&1 | Out-String)
+          $out = (python tools/check_licenses.py companion/dist/NeonDial licenses/PYTHON_PACKAGES_LICENSES.txt python_packages.json 2>&1 | Out-String)
           $code = $LASTEXITCODE
           $flat = ($out -replace "\s*\r?\n", " | ")
           if ($code -ne 0) { Write-Output "::error::LICENCES $flat"; exit 1 } else { Write-Output "::notice::LICENCES $flat" }
