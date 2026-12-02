@@ -25,7 +25,7 @@ Tune away and it pauses. No accounts, API keys or tokens.
 ## Three modes (switch in the in-game Neon Dial panel)
 **Music app mode** (default): works with Apple Music or Spotify running on your PC, as described above.
 
-**Standalone Spotify mode**: no music app needs to be open. Neon Dial runs its own Spotify Connect receiver
+**Standalone Spotify mode** (needs Spotify **Premium**: Spotify only lets Premium accounts play through Spotify Connect receivers; free accounts can't use this mode): no music app needs to be open. Neon Dial runs its own Spotify Connect receiver
 (librespot) that shows up in Spotify as the device **"Neon Dial FM"**. Needs Spotify Premium.
 1. Switch Mode to *Standalone Spotify* in the in-game panel.
 2. In any Spotify app on the same Wi-Fi (your phone is fine) choose the device **Neon Dial FM** and start a playlist. The first pick logs it in by itself, with no browser and no password; you can then close Spotify.
@@ -35,6 +35,9 @@ built-in browser window (Microsoft Edge WebView2, already on Windows 11 and most
 1. Switch Mode to *Standalone Apple Music* in the in-game panel. A small window opens (alt-tab to it if you play fullscreen): sign in with your Apple ID once and start a playlist, then click **Hide window**. It stays hidden from then on.
 2. Tune to the station: the page plays, its audio is captured from Neon Dial's own browser processes and goes through the game's radio mix. Tune away: it pauses and keeps its place.
 No developer account or tokens, it is just you logged in on the website. The page's audio is captured into the game's mix when Windows allows it; if Windows hands back only silence for it, Neon Dial detects that (it checks the audio level, and logs it in the Activity box), leaves the volume alone and the music plays through your speakers instead. **Standalone Spotify is the reliable way to get music into the game's radio mix.** (Apple's DRM allows playback only in approved players such as its website, so this is the only app-free route.)
+
+## Spotify Free
+Standalone Spotify needs Premium. With a **free** Spotify account use **Music app mode** instead (the Spotify desktop app open): Neon Dial presses play/pause through Windows' media controls and captures the app's audio as usual; Spotify's free-tier limits (ads, limited skips) still apply because it is still the Spotify app playing.
 
 ## Controls and the in-game panel
 No web page needed: open the **Cyber Engine Tweaks overlay** (its usual hotkey, default ~) and use the **Neon Dial** window: switch mode,

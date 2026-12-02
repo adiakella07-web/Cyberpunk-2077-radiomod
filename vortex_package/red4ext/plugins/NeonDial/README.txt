@@ -14,7 +14,8 @@ HOW TO USE
   Start the game, tune to the last station "Neon Dial FM". Open the CET overlay and use the "Neon Dial" window to choose the mode:
     - Music app: uses Apple Music / Spotify already open on your PC.
     - Standalone Apple Music: a small built-in window shows the Apple Music website; sign in once, start a playlist, click "Hide window".
-    - Standalone Spotify: needs the OPTIONAL add-on file (NeonDial-SpotifyAddon-<version>.zip) and Spotify Premium.
+    - Standalone Spotify: needs the OPTIONAL add-on file (NeonDial-SpotifyAddon-<version>.zip) and Spotify PREMIUM (free accounts can't use it;
+      with a free account use "Music app" mode with the Spotify desktop app).
 
 WHAT EACH FILE DOES (everything is listed with origin and licence in MANIFEST.md)
   bin/.../cyber_engine_tweaks/mods/NeonDial/init.lua          CET addon: the in-game "Neon Dial" window, radio-box volume/distance fixes, song title on the radio screen.

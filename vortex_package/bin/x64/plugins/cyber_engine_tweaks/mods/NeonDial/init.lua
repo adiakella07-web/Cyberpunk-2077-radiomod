@@ -11,6 +11,11 @@ local ui = { open = false, status = {}, log = {}, connected = false, lastRead = 
 local lastVol = {}
 local lastApply = {}
 local forceApply = false
+local uiVolume = nil          -- percentage the radio screen itself shows (A / D control)
+local volumeCtrl = nil        -- the game's volume-row controller, captured when A / D is pressed
+local volumeReadsLeft, volumeReadAt, lastPopupRead = 0, 0, 0
+local lastSettings, activeKey = nil, nil
+local volInfo = ""
 
 local MODES = { "system", "standalone", "apple-standalone" }
 local MODE_LABELS = { "Music app (Apple Music / Spotify must be open)", "Standalone Spotify (no app, Premium)", "Standalone Apple Music (no app)" }
@@ -70,6 +75,32 @@ local function setting(name)
     local ok, v = pcall(function() return Game.GetSettingsSystem():GetVar("/audio/volume", name):GetValue() end)
     if ok and type(v) == "number" then return v end
     return 100
+end
+
+-- Reads a "NN%" text anywhere inside a widget tree (the radio screen's volume row shows e.g. "90%").
+local function widgetPercent(widget, depth)
+    if not widget or depth > 7 then return nil end
+    local isText = false
+    pcall(function() isText = widget:IsA("inkText") end)
+    if isText then
+        local ok, txt = pcall(function() return widget:GetText() end)
+        if ok and type(txt) == "string" then
+            local n = txt:match("^%s*(%d+)%s*%%%s*$")
+            if n then return tonumber(n) end
+        end
+        return nil
+    end
+    local ok, num = pcall(function() return widget:GetNumChildren() end)
+    if ok and type(num) == "number" then
+        for i = 0, num - 1 do
+            local okc, child = pcall(function() return widget:GetWidgetByIndex(i) end)
+            if okc and child then
+                local r = widgetPercent(child, depth + 1)
+                if r then return r end
+            end
+        end
+    end
+    return nil
 end
 
 local function radioExt()
@@ -134,9 +165,40 @@ local function updateVolumes()
     -- The car / pocket radio: RadioExt only refreshes this volume when the settings-menu slider moves (and reads it before
     -- the change lands). The A / D volume control on the radio screen changes the same setting, so follow it ourselves.
     if cfg.volfix and ownOnMain then
-        local mult = (mounted and setting("CarRadioVolume") or setting("RadioportVolume")) / 100
-        local vol = (station.volume or 1.0) * mult * 0.4
         local now = os.clock()
+        local cur = { car = setting("CarRadioVolume"), rp = setting("RadioportVolume") }
+        if lastSettings and (cur.car ~= lastSettings.car or cur.rp ~= lastSettings.rp) then
+            activeKey = (cur.car ~= lastSettings.car) and "car" or "rp"     -- whichever setting the A / D control changed
+            uiVolume = nil                                                  -- a setting moved: it is the source of truth again
+            forceApply = true
+        end
+        lastSettings = cur
+        local function readScreen()
+            local pct
+            pcall(function()
+                if volumeCtrl and IsDefined(volumeCtrl) then pct = widgetPercent(volumeCtrl:GetRootWidget(), 0) end
+                if not pct and popupCtrl and IsDefined(popupCtrl) then pct = widgetPercent(popupCtrl:GetRootWidget(), 0) end
+            end)
+            return pct
+        end
+        if volumeReadsLeft > 0 and now >= volumeReadAt then               -- right after an A / D press: read what the screen shows
+            local pct = readScreen()
+            if pct then uiVolume = pct; forceApply = true end
+            volumeReadsLeft = volumeReadsLeft - 1
+            volumeReadAt = now + 0.25
+        end
+        if popupCtrl and now - lastPopupRead > 0.3 then                   -- while the radio screen is open, follow its number
+            lastPopupRead = now
+            local pct = readScreen()
+            if pct and pct ~= uiVolume then uiVolume = pct; forceApply = true end
+        end
+        local percent = uiVolume
+            or (activeKey == "rp" and cur.rp) or (activeKey == "car" and cur.car)
+            or (mounted and cur.car or cur.rp)
+        volInfo = string.format("%d%% from %s (screen %s, car setting %s, radioport setting %s)", percent,
+            uiVolume and "the radio screen" or (activeKey == "rp" and "radioport setting" or (activeKey == "car" and "car setting" or "default setting")),
+            tostring(uiVolume), tostring(cur.car), tostring(cur.rp))
+        local vol = (station.volume or 1.0) * (percent / 100) * 0.4
         if forceApply or not lastVol[-1] or math.abs(lastVol[-1] - vol) > 0.002 or now - (lastApply[-1] or 0) > 1.0 then
             lastVol[-1] = vol
             lastApply[-1] = now
@@ -224,6 +286,7 @@ local function reportText()
         "texture: " .. tostring(s.texture or "off"),
         "note: " .. scrub(tostring(s.note or "")),
         string.format("game radio volume setting: car %s%%, radioport %s%%", tostring(setting("CarRadioVolume")), tostring(setting("RadioportVolume"))),
+        "volume used by Neon Dial: " .. (volInfo ~= "" and volInfo or "n/a (station not playing on the car radio)"),
         "",
         "activity:",
     }
@@ -297,6 +360,7 @@ local function draw()
     end
     ImGui.Separator()
     ImGui.Text(string.format("Game radio volume: car %s%%  radioport %s%%", tostring(setting("CarRadioVolume")), tostring(setting("RadioportVolume"))))
+    if volInfo ~= "" then ImGui.TextWrapped("Neon Dial uses: " .. volInfo) end
     ImGui.Text("Activity")
     if ImGui.Button("Copy log to clipboard") then
         local ok = pcall(function() ImGui.SetClipboardText(reportText()) end)
@@ -318,7 +382,10 @@ registerForEvent("onInit", function()
         ObserveAfter("VehicleSummonWidgetGameController", "TryShowVehicleRadioNotification", function(this) pending.notif = this end)
         ObserveAfter("VehicleRadioPopupGameController", "OnUninitialize", function() popupCtrl = nil; shownText = nil end)
         -- A / D on the radio screen: re-apply the volume right after the game has changed it
-        ObserveAfter("RadioVolumeSettingsController", "ChangeValue", function() forceApply = true end)
+        ObserveAfter("RadioVolumeSettingsController", "ChangeValue", function(this)
+            volumeCtrl = this; forceApply = true
+            volumeReadsLeft, volumeReadAt = 3, os.clock() + 0.12       -- read the new percentage once the screen has updated
+        end)
     end)
     print("[NeonDial] ready. Open the CET overlay to control it; station: " .. STATION)
 end)

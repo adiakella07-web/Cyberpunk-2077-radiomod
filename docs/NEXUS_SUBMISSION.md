@@ -54,7 +54,7 @@ will approve a mod or grant Donation Points. Read the official pages yourself (t
 > **Three ways to use it** (switch in the "Neon Dial" window of the CET overlay):
 > - **Music app:** use Apple Music or Spotify already open on your PC.
 > - **Standalone Apple Music:** no app needed; a small built-in window shows the Apple Music website, you sign in once.
-> - **Standalone Spotify (optional add-on file):** no app needed; it shows up in Spotify as the device "Neon Dial FM" (Spotify Premium).
+> - **Standalone Spotify (optional add-on file):** no app needed; it shows up in Spotify as the device "Neon Dial FM". **Requires Spotify Premium** (free accounts: use "Music app" mode with the Spotify desktop app).
 >
 > **Extras:** custom station icon, current song on the radio select screen, radio boxes respect the Radioport volume setting and fade with distance (and are quieter inside a car), optional sound texture (radio / lo-fi / warm tape), and a "sign out and erase saved logins" button.
 >
