@@ -94,7 +94,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force licenses | Out-Null
           python -m venv licvenv
-          licvenv\Scripts\python -m pip install -r companion/requirements.txt pip-licenses
+          licvenv\Scripts\python -m pip install -r companion/requirements.txt pip-licenses==5.5.5
           licvenv\Scripts\pip-licenses --from=mixed --with-license-file --no-license-path --with-notice-file --format=plain-vertical --ignore-packages pip-licenses prettytable wcwidth pip setuptools --output-file licenses/PYTHON_PACKAGES_LICENSES.txt
           licvenv\Scripts\pip-licenses --from=mixed --format=json --ignore-packages pip-licenses prettytable wcwidth pip setuptools --output-file python_packages.json
           $base = python -c "import sys;print(sys.base_prefix)"
