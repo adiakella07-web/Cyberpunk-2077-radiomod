@@ -33,6 +33,8 @@ def status_text(hub, engine):
     if p.name == "system" or p.name == "apple-standalone":
         if st.get("fallback"):
             path = "speakers (fallback)"
+        elif st.get("speakers"):
+            path = "speakers"
         elif st.get("capturing"):
             path = "game radio mix"
         else:
@@ -49,10 +51,23 @@ def status_text(hub, engine):
         "ts": int(time.time()), "mode": p.name, "tuned": int(bool(hub.tuned)), "listeners": hub.listeners,
         "path": path, "note": redact(note or hub.error or ""), "title": now.get("title", ""), "artist": now.get("artist", ""),
         "playing": int(bool(now.get("playing"))), "texture": engine.texture.mode,
+        "gamevol": "" if p.game_volume is None else p.game_volume,
     }
     out = [f"{k}={_clean(v)}" for k, v in lines.items()]
     out += [f"log={_clean(l)}" for l in recent(10)]
     return "\n".join(out) + "\n"
+
+
+async def replace_file(tmp, target, tries=8):
+    """Windows refuses to replace a file while the game is reading it. That only lasts a moment: try again, and if it is
+    still busy skip this update (the next one is a second away) instead of filling the activity log with errors."""
+    for _ in range(tries):
+        try:
+            os.replace(tmp, target)
+            return True
+        except PermissionError:
+            await asyncio.sleep(0.02)
+    return False
 
 
 async def run(app, engine, mod_dir):
@@ -73,7 +88,7 @@ async def run(app, engine, mod_dir):
                     await hub.provider.refresh()
                 tmp = mod_dir / "status.tmp"
                 tmp.write_text(status_text(hub, engine), encoding="utf-8")
-                os.replace(tmp, status_f)
+                await replace_file(tmp, status_f)
                 last_write = time.monotonic()
         except Exception as e:                                   # never let the bridge die
             from .log import log

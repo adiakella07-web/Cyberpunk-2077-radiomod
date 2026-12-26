@@ -255,6 +255,8 @@ def build_app(cfg, engine, provider):
                 await hub.provider.forget()
                 config_mod.wipe_credentials()
                 log("signed out: saved logins erased")
+            elif key == "gamevol" and val.isascii() and val.isdigit() and len(val) <= 3 and int(val) <= 100:
+                await hub.provider.set_game_volume(int(val))
             elif key == "output" and val in config_mod.ALLOWED["output"]:
                 config_mod.save_settings({"output": val})
                 await hub.provider.set_output(val)

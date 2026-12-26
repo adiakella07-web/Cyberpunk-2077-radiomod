@@ -49,6 +49,8 @@ PROFILE_FILE = DATA_DIR / "capture_profile.json"   # what this PC does with an a
 SESSION_LABELS = ("app audio session", "active audio session")
 FLOOR = 0.04                                        # the app's own volume while it is being captured (-28 dB)
 AUDIBLE = 0.01          # session meter level (0-1) that counts as 'the app is making sound'
+SATURATED = 22000       # loudness (rms) no real music reaches: the boost is running on audio that wasn't turned down
+RETRY_AFTER = 60        # seconds after which a failed game-mix setup may be tried again
 REAL = 150              # capture level (of 32767) that counts as real audio; level 1-2 is just Windows' dither noise
 
 
@@ -119,6 +121,25 @@ class Capture:
         self.real_chunks = 0
         self._rem = b""
         self._peaks = collections.deque(maxlen=900)      # (time, peak, mean square)
+        self._fade = None                                # None = measuring only: nothing is passed on to the game yet
+        self.mismatch = asyncio.Event()                  # set when the boost runs on audio that isn't turned down
+
+    def open(self):
+        """Setup is finished: let the audio through to the game, with a short fade-in."""
+        if self._fade is None:
+            self._fade = 0.0
+
+    def _deliver(self, data, rms):
+        if self.gain > 4 and rms > SATURATED:
+            # The app opened a new full-volume mixer session: never play that boosted. Soften it until it is turned down.
+            self.mismatch.set()
+            data = audioop.mul(data, 2, 3000.0 / rms)
+        if self._fade is None:
+            return
+        if self._fade < 1.0:
+            self._fade = min(1.0, self._fade + len(data) / (44100 * 4 * 0.3))
+            data = audioop.mul(data, 2, self._fade)
+        self.engine.feed_live(data)
 
     def recent_peak(self, seconds):
         cutoff = time.monotonic() - seconds
@@ -148,6 +169,8 @@ class Capture:
             creationflags=NO_WINDOW)
         self.key, self.last_audio, self.max_peak, self.gain = (pid, mode), 0.0, 0, 1.0
         self.real_chunks = 0
+        self._fade = None
+        self.mismatch.clear()
         self._rem, self._peaks = b"", collections.deque(maxlen=900)
         self.task = spawn(self._read(self.proc))
 
@@ -161,17 +184,18 @@ class Capture:
             data, self._rem = data[:n], data[n:]
             if not n:
                 continue
-            now = time.monotonic()
+            now, rms = time.monotonic(), 0.0
             if data.count(0) != n:
                 peak = audioop.max(data, 2)                   # loudest sample (absolute)
-                self._peaks.append((now, peak, float(audioop.rms(data, 2)) ** 2))
+                rms = float(audioop.rms(data, 2))
+                self._peaks.append((now, peak, rms ** 2))
                 self.max_peak = max(self.max_peak, peak)
                 if peak >= REAL:                       # tiny values are dither noise, not music
                     self.last_audio = now
                     self.real_chunks += 1
             else:
                 self._peaks.append((now, 0, 0.0))
-            self.engine.feed_live(data)
+            self._deliver(data, rms)
         err = (await proc.stderr.read()).decode(errors="replace").strip()
         if err:
             log(f"capture helper: {err}")
@@ -203,6 +227,9 @@ class SystemProvider(Provider):
         self.we_started = False
         self.fallback = None
         self.fail_streak = 0
+        self.fail_time = 0.0
+        self.last_failure = None
+        self.speakers = False                             # tuned in, but playing through the speakers (not the game mix)
         self.duck_vol = 0.0                               # how far the app's own volume is turned down (learned)
         self.learned = False
         self.post_volume, self.profile_gain, self.good = self._load_profile()   # what worked on this PC before
@@ -373,6 +400,33 @@ class SystemProvider(Provider):
         self._save_state()
         return True
 
+    async def set_game_volume(self, percent):
+        self.game_volume = percent
+        await self._speaker_volume()
+
+    async def _speaker_volume(self):
+        """While the music plays through the speakers the game can't change its loudness, so the in-game radio volume is
+        applied to the app's own volume in Windows instead (put back when you tune out)."""
+        if not (self.tuned and self.speakers) or self.game_volume is None or not self.helper:
+            return
+        try:
+            aumid = (await self._ctl_info())[0]
+            _, pids, _, _ = await self._candidates(exes_for(aumid))
+        except ProviderError:
+            return
+        prev = await self._volume(-1.0, pids)
+        if not prev or not (self.tuned and self.speakers):
+            return
+        if self.orig is None:
+            best = max(prev.values())
+            self.orig = best if best > 0.05 else 1.0
+        self.vol_pids |= set(prev)
+        self._save_state()
+        want = self.orig * self.game_volume / 100
+        if any(abs(v - want) > 0.004 for v in prev.values()):
+            await self._volume(want, set(prev))
+            log(f"playing through the speakers: in-game volume {self.game_volume}% applied to the music app")
+
     def _save_state(self):
         procs = []
         for pid in sorted(self.vol_pids):
@@ -438,7 +492,8 @@ class SystemProvider(Provider):
             await self.capture.stop()
 
     def _game_mix(self):
-        return self.output == "game" and self.capture is not None and self.fail_streak < 2
+        return self.output == "game" and self.capture is not None and (
+            self.fail_streak < 2 or time.monotonic() - self.fail_time > RETRY_AFTER)
 
     async def play(self):
         aumid, playing = await self._ctl_info()
@@ -447,8 +502,12 @@ class SystemProvider(Provider):
         exes = exes_for(aumid)
         log(f"music app: {aumid}; output mode: {self.output}; helper: {'found' if self.helper else 'MISSING'}")
         game_mix = self._game_mix()
+        self.speakers = not game_mix
         if game_mix:
             self.engine.flush()
+        elif self.output == "game":
+            self.fallback = self.last_failure or "The game audio path isn't available; playing through your speakers."
+            log("playing through the speakers for now; the game mix is tried again when you tune in later")
         if not playing:
             ok = await self._ctl_play()
             log(f"sent play to the music app (accepted={ok})")
@@ -461,6 +520,8 @@ class SystemProvider(Provider):
             self._watch.cancel()
         if game_mix:
             self._monitor = spawn(self._probe_guarded(exes))
+        else:
+            await self._speaker_volume()
         self._watch = spawn(self._keepalive())
 
     async def _candidates(self, exes):
@@ -468,6 +529,8 @@ class SystemProvider(Provider):
         me, game = os.getpid(), self.game_pid or find_game_pid(self.game_process)
         sess = await self._sessions()
         skip = {0, me, game}
+        if self.capture and self.capture.running:
+            skip.add(self.capture.proc.pid)                # our own recorder shows up as a mixer session too
         mine = sorted(p for p, _, _ in sess if p not in skip and related(p, app_all, exes))
         audible_mine = any(pk > AUDIBLE for p, _, pk in sess if p in mine)
         audible_any = any(pk > AUDIBLE for p, _, pk in sess if p not in skip)
@@ -480,7 +543,8 @@ class SystemProvider(Provider):
         if self.prefer_root and root:
             cands.sort(key=lambda c: c[1] != root)
         if self.good:                                     # try what worked before first
-            cands.sort(key=lambda c: c[0] != self.good)
+            good = SESSION_LABELS if self.good in SESSION_LABELS else (self.good,)
+            cands.sort(key=lambda c: c[0] not in good)
         return cands, app_all | set(mine), audible_mine, audible_any
 
     async def _probe_guarded(self, exes):
@@ -497,6 +561,8 @@ class SystemProvider(Provider):
         resumes = []
         while self.tuned:
             await asyncio.sleep(2.5)
+            if self.speakers:
+                await self._speaker_volume()               # also covers mixer sessions that appeared since
             try:
                 playing = (await self._ctl_info())[1]
             except Exception:
@@ -521,7 +587,7 @@ class SystemProvider(Provider):
         while self.tuned and time.monotonic() - t0 < 40:
             cands, duck_pids, aud_mine, aud_any = await self._candidates(exes)
             if cur is None:
-                if self.good in SESSION_LABELS and not any(c[0] == self.good for c in cands) and time.monotonic() - t0 < 8:
+                if self.good in SESSION_LABELS and not any(c[0] in SESSION_LABELS for c in cands) and time.monotonic() - t0 < 8:
                     await asyncio.sleep(0.1)               # the app's mixer session isn't there yet: wait for it rather than guess
                     continue
                 nxt = next((c for c in cands if (c[1], c[2]) not in tried), None)
@@ -539,7 +605,9 @@ class SystemProvider(Provider):
                 if preducked:
                     await self._atomic(self.duck_vol, self._known_gain(), set(self.vol_pids))
                 cur_start, audible_since = time.monotonic(), None
-                log(f"trying capture: {cur[0]} (pid {cur[1]}, {cur[2]})")
+                log(f"trying capture: {cur[0]} ({self._pname(cur[1])}, pid {cur[1]}, {cur[2]})")
+            elif preducked:                                # a player often opens a new full-volume session when it starts
+                await self._duck(duck_pids, self.duck_vol, self._known_gain())
             if self.capture.last_audio > cur_start and self.capture.real_chunks >= 5:
                 success = (cur, duck_pids)
                 break
@@ -555,6 +623,7 @@ class SystemProvider(Provider):
                     log(f"capture '{cur[0]}' heard nothing real (loudest level {self.capture.max_peak}) although the app is making sound")
                     if preducked:
                         await self._restore()
+                        self.post_volume = None            # maybe what we remember about this PC is wrong: measure again
                     cur = None
                     continue
             await asyncio.sleep(0.25)
@@ -566,19 +635,27 @@ class SystemProvider(Provider):
         cur, duck_pids = success
         pre_peak = self.capture.recent_peak(1.5)
         log(f"capture works via '{cur[0]}' (level {pre_peak})")
-        if not await self._settle(duck_pids, pre_peak):
+        if not await self._settle(duck_pids, preducked):
             return
+        self.capture.open()                                # only now does the game hear it: no test steps, dips or bursts
         self.good, self.strategy, self.fail_streak, self.learned = cur[0], cur[0], 0, True
         self._save_profile()                               # next launch goes straight to what works here
         log("game radio mix active" + (f" (matched boost x{self.capture.gain:.0f})" if self.capture.gain != 1.0 else ""))
         t_ok, last_real, tick = time.monotonic(), time.monotonic(), 0
         while self.tuned:                                  # keep it turned down (new mixer sessions!) and the capture alive
-            await asyncio.sleep(1.0)
+            try:
+                await asyncio.wait_for(self.capture.mismatch.wait(), 1.0)
+                await asyncio.sleep(0.1)
+                tick = 2                                   # look for new processes/sessions right away
+            except asyncio.TimeoutError:
+                pass
+            self.capture.mismatch.clear()
             tick += 1
             if not self.capture.running:
                 g = self.capture.gain
                 await self.capture.start(cur[1], cur[2])
                 await self._atomic(self.duck_vol, g, set(self.vol_pids))
+                self.capture.open()
             if tick % 3 == 0:
                 cands, duck_pids, _, _ = await self._candidates(exes)
             await self._duck(duck_pids)
@@ -593,12 +670,13 @@ class SystemProvider(Provider):
                     await self._give_up("No audio reached the game for 12 s while the music was playing; using your speakers.")
                     return
 
-    async def _settle(self, duck_pids, pre_peak):
+    async def _settle(self, duck_pids, preducked):
         """Silence the app's own speakers without silencing (or changing the loudness of) the capture.
 
         Depending on the PC, Windows applies an app's volume either AFTER capture (turning the app down also turns the
         capture down) or BEFORE it. Every change is made as one matched step inside the audio helper (volume down + boost
-        up at the same instant), so the level in the game never dips or jumps:
+        up at the same instant). The game doesn't hear any of this: audio is only passed on once it has settled.
+          * already turned down before the capture started -> check that it really is, there is no 'before' level to compare
           * remembered result for this PC -> one matched step
           * first time -> a gentle matched step (volume x0.5, boost x2) tells the two cases apart, then, if the capture follows
             the app's volume, we walk down to a low floor with a matched boost, correcting for the volume curve as we go
@@ -621,6 +699,22 @@ class SystemProvider(Provider):
         self.vol_pids |= pids
         self._save_state()
         orig = max(self.orig, 0.05)
+        if preducked:
+            for _ in range(4):
+                await self._atomic(self.duck_vol, self._known_gain(), pids)
+                t1 = now()
+                await asyncio.sleep(0.3)
+                got = await self._volume(-1.0, duck_pids)
+                pids |= set(got)
+                self.vol_pids |= pids
+                if (got and all(abs(v - self.duck_vol) <= 0.02 for v in got.values())
+                        and cap.window_rms(t1 + 0.12, now()) < SATURATED):
+                    self._save_state()
+                    return True
+            log("the remembered volume setting doesn't work this time; testing again")
+            await self._atomic(orig, 1.0, pids)
+            self.post_volume = None
+            await asyncio.sleep(0.6)
         base = max(cap.window_rms(now() - 0.5, now()), 1.0)    # level just before touching anything
 
         def level(since):
@@ -682,6 +776,13 @@ class SystemProvider(Provider):
         await self._give_up("Turning the music app down also silences the capture, so it would play twice; using your speakers.")
         return False
 
+    @staticmethod
+    def _pname(pid):
+        try:
+            return psutil.Process(pid).name()
+        except psutil.Error:
+            return "?"
+
     async def _dump_sessions(self):
         try:
             rows = []
@@ -697,13 +798,16 @@ class SystemProvider(Provider):
 
     async def _give_up(self, why):
         await self._dump_sessions()
-        self.fallback = why
+        self.fallback = self.last_failure = why
         self.fail_streak += 1
+        self.fail_time = time.monotonic()
         log(why)
         await self._restore()
         if self.capture:
             await self.capture.stop()
         self.engine.flush()
+        self.speakers = True
+        await self._speaker_volume()
 
     async def pause(self):
         self.tuned = False
@@ -720,6 +824,8 @@ class SystemProvider(Provider):
             self.we_started = False
             await asyncio.sleep(0.3)
             await self._restore()
+            if self.capture:
+                await self.capture.stop()
 
     async def next(self):
         await self._ctl_next()
@@ -731,9 +837,13 @@ class SystemProvider(Provider):
         self.output = mode
         self.fallback, self.fail_streak = None, 0
         if mode == "speakers":
+            if self._monitor:
+                self._monitor.cancel()
             await self._restore()
             if self.capture:
                 await self.capture.stop()
+            self.speakers = True
+            await self._speaker_volume()
 
     async def refresh(self):
         try:
@@ -748,4 +858,4 @@ class SystemProvider(Provider):
         return {"now": self.now, "apps": self.apps, "music_app": self.pref, "provider_error": self.error,
                 "output": self.output, "helper_found": self.helper is not None,
                 "capturing": bool(self.capture and self.capture.running and self.orig is not None),
-                "strategy": self.strategy, "fallback": self.fallback}
+                "strategy": self.strategy, "fallback": self.fallback, "speakers": self.tuned and self.speakers}

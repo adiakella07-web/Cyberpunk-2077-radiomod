@@ -147,6 +147,15 @@ class AppleWebProvider(SystemProvider):
             kids = {c.pid for c in psutil.Process(me).children(recursive=True)}
         except psutil.Error:
             kids = set()
+        # The built-in browser isn't always in our process tree, so also recognise it by its private profile folder.
+        profile = str(DATA_DIR / "webview").lower()
+        for p in psutil.process_iter(["name"]):
+            if (p.info["name"] or "").lower() == "msedgewebview2.exe" and p.pid not in kids:
+                try:
+                    if profile in " ".join(p.cmdline()).lower():
+                        kids.add(p.pid)
+                except psutil.Error:
+                    pass
         return me, {me} | kids
 
     def show_window(self, show):
